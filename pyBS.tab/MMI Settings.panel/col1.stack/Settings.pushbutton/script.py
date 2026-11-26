@@ -29,6 +29,9 @@ from Autodesk.Revit.DB import *
 # Import .NET System
 import System
 from System import Object
+# Visibility is in PresentationCore. Referencing System.ObjectModel first leaves
+# System.Windows bound to that assembly (Input only), so this reference is required.
+clr.AddReference('PresentationCore')
 from System.Windows import Visibility
 try:
     from System.Collections.ObjectModel import ObservableCollection
