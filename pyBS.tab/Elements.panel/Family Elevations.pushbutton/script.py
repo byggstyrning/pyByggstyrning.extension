@@ -20,6 +20,7 @@ clr.AddReference("PresentationFramework")
 from System.Collections.Generic import List
 from System.Collections.ObjectModel import ObservableCollection
 from System.ComponentModel import ListSortDirection
+from System.Windows import Visibility
 from System.Windows.Controls import (
     DataGridEditingUnit,
     DataGridLength,
@@ -59,7 +60,7 @@ from revit.family_elevations import (
     VIEW_OFFSET_FEET,
     arrange_viewports,
     field_choices,
-    plan_crop_xy,
+    is_door_plan_symbol,
     sanitize_sheet_number,
     section_box_extents,
     shift_onto_sheet,
@@ -288,6 +289,74 @@ def _level_id_for(instance, levels):
     return best_id
 
 
+def _extent_along(bbox, origin, axis):
+    """Min and max of the bbox projected onto axis, measured from origin."""
+    values = []
+    for x_coord in (bbox.Min.X, bbox.Max.X):
+        for y_coord in (bbox.Min.Y, bbox.Max.Y):
+            for z_coord in (bbox.Min.Z, bbox.Max.Z):
+                point = XYZ(x_coord, y_coord, z_coord)
+                values.append((point - origin).DotProduct(axis))
+    return min(values), max(values)
+
+
+def _door_width_and_center(instance, right):
+    """Width across the elevation, and the center shifted onto that axis."""
+    origin = _get_family_instance_location_point(instance) or _get_bbox_center(instance)
+    bbox = instance.get_BoundingBox(None)
+    if not bbox:
+        return origin, 3.0
+    min_along, max_along = _extent_along(bbox, origin, right)
+    width = max_along - min_along
+    if width < 0.5:
+        width = 0.5
+    midpoint = (min_along + max_along) / 2.0
+    center = XYZ(
+        origin.X + right.X * midpoint,
+        origin.Y + right.Y * midpoint,
+        origin.Z,
+    )
+    return center, width
+
+
+def _set_oriented_plan_crop(view, center, right, forward, half_width, half_depth):
+    """Rotate the plan crop so its width matches the elevation."""
+    crop = view.CropBox
+    transform = Transform.Identity
+    transform.Origin = XYZ(center.X, center.Y, crop.Transform.Origin.Z)
+    transform.BasisX = right
+    transform.BasisY = forward
+    transform.BasisZ = XYZ(0, 0, 1)
+    crop.Transform = transform
+    crop.Min = XYZ(-half_width, -half_depth, crop.Min.Z)
+    crop.Max = XYZ(half_width, half_depth, crop.Max.Z)
+    view.CropBox = crop
+    view.CropBoxActive = True
+    view.CropBoxVisible = False
+
+
+def _hide_door_plan_symbols(view):
+    """Hide the door's 2D plan graphics, such as the swing."""
+    try:
+        doors = doc.Settings.Categories.get_Item(DB.BuiltInCategory.OST_Doors)
+    except Exception:
+        return
+    if doors is None:
+        return
+    try:
+        subcategories = doors.SubCategories
+    except Exception:
+        return
+    for subcategory in subcategories:
+        try:
+            if not is_door_plan_symbol(subcategory.Name):
+                continue
+            if view.CanCategoryBeHidden(subcategory.Id):
+                view.SetCategoryHidden(subcategory.Id, True)
+        except Exception:
+            continue
+
+
 def _set_plan_crop(view, min_x, min_y, max_x, max_y):
     crop = view.CropBox
     inverse = crop.Transform.Inverse
@@ -408,6 +477,7 @@ class ViewRecipe(forms.Reactive):
         self._padding = padding
         self._graphics = graphics
         self._isolate = bool(isolate)
+        self._rotate_plan = True
         self._scale = u"1:50"
         self._view_type = None
         self._template = None
@@ -456,6 +526,15 @@ class ViewRecipe(forms.Reactive):
     def Isolate(self, value):
         self._isolate = bool(value)
         self.OnPropertyChanged("Isolate")
+
+    @property
+    def RotatePlan(self):
+        return self._rotate_plan
+
+    @RotatePlan.setter
+    def RotatePlan(self, value):
+        self._rotate_plan = bool(value)
+        self.OnPropertyChanged("RotatePlan")
 
     @property
     def Scale(self):
@@ -810,6 +889,9 @@ class FamilyElevationsWindow(forms.WPFWindow):
             self._fill_template_combo(recipe)
             self.viewGraphicsComboBox.SelectedItem = recipe.Graphics if recipe.Graphics in GRAPHICS_MODES else u"Door card"
             self.viewIsolateCheckBox.IsChecked = bool(recipe.Isolate)
+            is_plan = recipe.Kind == "Plan"
+            self.viewRotateCheckBox.Visibility = Visibility.Visible if is_plan else Visibility.Collapsed
+            self.viewRotateCheckBox.IsChecked = bool(recipe.RotatePlan)
         finally:
             self._loading_view_options = False
 
@@ -985,6 +1067,7 @@ class FamilyElevationsWindow(forms.WPFWindow):
                 "padding_mm": _parse_mm(recipe.PaddingText, 300.0),
                 "graphics": graphics,
                 "isolate": bool(recipe.Isolate),
+                "rotate_plan": bool(recipe.RotatePlan),
                 "scale": recipe.scale_number(),
                 "view_type_id": recipe.ViewTypeId,
                 "template_id": recipe.TemplateId,
@@ -1036,6 +1119,7 @@ class FamilyElevationsWindow(forms.WPFWindow):
         self._loading_view_options = True
         try:
             self.viewOptionsTitle.Text = kind
+            self.viewRotateCheckBox.Visibility = Visibility.Visible if kind == "Plan" else Visibility.Collapsed
             self._fill_type_combo(recipe)
             self._fill_template_combo(recipe)
         finally:
@@ -1100,6 +1184,14 @@ class FamilyElevationsWindow(forms.WPFWindow):
         if recipe is None:
             return
         recipe.Isolate = bool(self.viewIsolateCheckBox.IsChecked)
+
+    def viewRotateCheckBox_Changed(self, sender, args):
+        if self._loading_view_options:
+            return
+        recipe = self._selected_view()
+        if recipe is None:
+            return
+        recipe.RotatePlan = bool(self.viewRotateCheckBox.IsChecked)
 
     # -------------------------------------------------------------------------
     # Events
@@ -1400,7 +1492,8 @@ class FamilyElevationsWindow(forms.WPFWindow):
         if recipe["graphics"] == "Door card":
             _apply_door_card_graphics(view)
         if kind == "Plan":
-            self._crop_plan(view, instance, padding)
+            self._crop_plan(view, instance, padding, recipe.get("rotate_plan", True))
+            _hide_door_plan_symbols(view)
         view.CropBoxActive = True
         view.CropBoxVisible = False
         _enable_annotation_crop(view)
@@ -1409,15 +1502,22 @@ class FamilyElevationsWindow(forms.WPFWindow):
         return view
 
     def _create_elevation_view(self, instance, section_type_id, padding, back):
-        location = _get_family_instance_location_point(instance) or _get_bbox_center(instance)
-        width, height = _get_bbox_crop_dimensions(instance)
-        view_direction = _horizontal_facing(instance, back)
+        facing = _horizontal_facing(instance, back)
         up = XYZ(0, 0, 1)
-        right = up.CrossProduct(view_direction)
+        right = up.CrossProduct(facing)
+        if right.GetLength() < 1e-9:
+            right = XYZ(1, 0, 0)
+        else:
+            right = right.Normalize()
+        center, width = _door_width_and_center(instance, right)
+        bbox = instance.get_BoundingBox(None)
+        height = abs(bbox.Max.Z - bbox.Min.Z) if bbox else 7.0
+        if height < 0.01:
+            height = 7.0
         origin = XYZ(
-            location.X - view_direction.X * VIEW_OFFSET_FEET,
-            location.Y - view_direction.Y * VIEW_OFFSET_FEET,
-            location.Z,
+            center.X - facing.X * VIEW_OFFSET_FEET,
+            center.Y - facing.Y * VIEW_OFFSET_FEET,
+            center.Z,
         )
         low, high = section_box_extents(width, height, padding)
         box = BoundingBoxXYZ()
@@ -1427,7 +1527,7 @@ class FamilyElevationsWindow(forms.WPFWindow):
         transform.Origin = origin
         transform.BasisX = right
         transform.BasisY = up
-        transform.BasisZ = view_direction
+        transform.BasisZ = facing
         box.Transform = transform
         return ViewSection.CreateSection(doc, section_type_id, box)
 
@@ -1437,15 +1537,27 @@ class FamilyElevationsWindow(forms.WPFWindow):
             raise Exception("No plan level for this instance")
         return DB.ViewPlan.Create(doc, plan_type_id, level_id)
 
-    def _crop_plan(self, view, instance, padding):
-        bbox = instance.get_BoundingBox(None)
-        if not bbox:
-            view.CropBoxActive = True
+    def _crop_plan(self, view, instance, padding, rotate):
+        facing = _horizontal_facing(instance, back=False)
+        up = XYZ(0, 0, 1)
+        right = up.CrossProduct(facing)
+        if right.GetLength() < 1e-9:
+            right = XYZ(1, 0, 0)
+        else:
+            right = right.Normalize()
+        center, width = _door_width_and_center(instance, right)
+        half_width = width / 2.0 + padding
+        half_depth = padding if padding > 0.5 else 0.5
+        if rotate:
+            _set_oriented_plan_crop(view, center, right, facing, half_width, half_depth)
             return
-        min_x, min_y, max_x, max_y = plan_crop_xy(
-            bbox.Min.X, bbox.Min.Y, bbox.Max.X, bbox.Max.Y, padding,
+        _set_plan_crop(
+            view,
+            center.X - half_width,
+            center.Y - half_width,
+            center.X + half_width,
+            center.Y + half_width,
         )
-        _set_plan_crop(view, min_x, min_y, max_x, max_y)
 
     def _set_view_phase(self, view, element):
         try:

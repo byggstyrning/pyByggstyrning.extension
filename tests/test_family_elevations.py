@@ -81,6 +81,14 @@ def test_plan_crop_and_section_box_expand_by_the_padding():
     assert high[2] > low[2]
 
 
+def test_door_plan_symbols_are_the_plan_subcategories():
+    from revit.family_elevations import is_door_plan_symbol
+    assert is_door_plan_symbol("Plan Swing")
+    assert is_door_plan_symbol("Plansväng")
+    assert not is_door_plan_symbol("Panel")
+    assert not is_door_plan_symbol("Elevation Swing")
+
+
 def test_parameter_names_follow_the_identity_fields():
     choices = field_choices(["Mark", "Fire Rating", "Width"])
     assert choices[:6] == ["Category", "Family", "Type", "Level", "Mark", "Comments"]

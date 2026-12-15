@@ -150,6 +150,14 @@ def sheet_name_for(mark, family_name, type_name):
     return name[:120]
 
 
+def is_door_plan_symbol(name):
+    """True for door subcategories that are the 2D plan representation."""
+    text = as_text(name).strip().lower()
+    if not text:
+        return False
+    return "plan" in text
+
+
 def field_choices(parameter_names):
     """Group/sort list: identity fields, then every other parameter name."""
     extra = []
