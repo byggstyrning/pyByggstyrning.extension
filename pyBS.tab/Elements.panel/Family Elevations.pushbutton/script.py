@@ -20,16 +20,12 @@ clr.AddReference("PresentationFramework")
 from System.Collections.Generic import List
 from System.Collections.ObjectModel import ObservableCollection
 from System.ComponentModel import ListSortDirection
-from System.Windows import HorizontalAlignment, Setter, Style, VerticalAlignment
 from System.Windows.Controls import (
-    CheckBox,
-    DataGridCheckBoxColumn,
-    DataGridComboBoxColumn,
     DataGridEditingUnit,
     DataGridLength,
     DataGridTextColumn,
 )
-from System.Windows.Data import Binding, BindingMode, IValueConverter, UpdateSourceTrigger
+from System.Windows.Data import Binding, IValueConverter
 
 from Autodesk.Revit.DB import (
     FilteredElementCollector, BuiltInParameter,
@@ -273,16 +269,6 @@ def _assign_view_name(view, name):
             continue
 
 
-def _find_view_family_type_id(view_family):
-    for vft in FilteredElementCollector(doc).OfClass(ViewFamilyType).ToElements():
-        try:
-            if vft.ViewFamily == view_family:
-                return vft.Id
-        except Exception:
-            continue
-    return None
-
-
 def _level_id_for(instance, levels):
     try:
         level_id = instance.LevelId
@@ -422,6 +408,9 @@ class ViewRecipe(forms.Reactive):
         self._padding = padding
         self._graphics = graphics
         self._isolate = bool(isolate)
+        self._scale = u"1:50"
+        self._view_type = None
+        self._template = None
 
     @property
     def Kind(self):
@@ -467,6 +456,63 @@ class ViewRecipe(forms.Reactive):
     def Isolate(self, value):
         self._isolate = bool(value)
         self.OnPropertyChanged("Isolate")
+
+    @property
+    def Scale(self):
+        return self._scale
+
+    @Scale.setter
+    def Scale(self, value):
+        self._scale = value or u"1:50"
+        self.OnPropertyChanged("Scale")
+
+    @property
+    def ViewType(self):
+        return self._view_type
+
+    @ViewType.setter
+    def ViewType(self, value):
+        self._view_type = value
+        self.OnPropertyChanged("ViewTypeName")
+
+    @property
+    def ViewTypeName(self):
+        if self._view_type is None:
+            return u""
+        return self._view_type.Name or u""
+
+    @property
+    def ViewTypeId(self):
+        if self._view_type is None:
+            return None
+        return self._view_type.Id
+
+    @property
+    def Template(self):
+        return self._template
+
+    @Template.setter
+    def Template(self, value):
+        self._template = value
+        self.OnPropertyChanged("TemplateName")
+
+    @property
+    def TemplateName(self):
+        if self._template is None or self._template.Id is None:
+            return u""
+        return self._template.Name or u""
+
+    @property
+    def TemplateId(self):
+        if self._template is None:
+            return None
+        return self._template.Id
+
+    def scale_number(self):
+        try:
+            return int(unicode(self._scale).split(":")[1])
+        except Exception:
+            return 50
 
 
 class FamilyInstanceData(forms.Reactive):
@@ -551,19 +597,27 @@ class TemplateItem:
         self.view = view
         self.Name = view.Name if view else "<None>"
         self.Id = view.Id if view else None
+        try:
+            self.ViewType = view.ViewType if view else None
+        except Exception:
+            self.ViewType = None
 
     def __str__(self):
         return self.Name
 
 
-class SectionTypeItem:
+class ViewTypeItem:
     def __init__(self, vft):
         self.vft = vft
+        self.Id = vft.Id if vft else None
+        try:
+            self.ViewFamily = vft.ViewFamily
+        except Exception:
+            self.ViewFamily = None
         try:
             self.Name = vft.get_Parameter(BuiltInParameter.ALL_MODEL_TYPE_NAME).AsString() or ""
         except Exception:
             self.Name = ""
-        self.Id = vft.Id if vft else None
 
 
 class RowFieldConverter(IValueConverter):
@@ -606,16 +660,20 @@ class FamilyElevationsWindow(forms.WPFWindow):
         self._column_names = []
         self._extra_columns = []
         self._field_converter = RowFieldConverter()
-        self._plan_type_id = _find_view_family_type_id(ViewFamily.FloorPlan)
         self._suppress_category_reload = False
         self._failures = []
+        self._loading_view_options = False
+        self._section_types = []
+        self._plan_types = []
+        self._templates = []
+        self._blank_template = TemplateItem(None)
 
         self._category_items = ObservableCollection[CategoryFilterItem]()
         self._category_display = ObservableCollection[CategoryFilterItem]()
 
-        self._setup_scale_options()
-        self._setup_templates()
-        self._setup_elevation_types()
+        self._collect_view_types()
+        self._collect_templates()
+        self._setup_view_option_lists()
         self._setup_placement()
         self._setup_field_combos()
         self._setup_view_grid()
@@ -626,9 +684,12 @@ class FamilyElevationsWindow(forms.WPFWindow):
         self._load_instances()
 
         self.instancesDataGrid.ItemsSource = self.instances_data
-        self.view_recipes.Add(ViewRecipe("Elevation", u"Elev - ", u"300", u"Door card"))
-        self.view_recipes.Add(ViewRecipe("Plan", u"Plan - ", u"2000", u"Door card"))
+        self.view_recipes.Add(self._make_recipe("Elevation", u"Elev - ", u"300"))
+        self.view_recipes.Add(self._make_recipe("Plan", u"Plan - ", u"2000"))
         self.viewsDataGrid.ItemsSource = self.view_recipes
+        if self.view_recipes.Count:
+            self.viewsDataGrid.SelectedIndex = 0
+        self.viewOptionsPanel.IsEnabled = self.viewsDataGrid.SelectedItem is not None
 
         try:
             self.instancesDataGrid.UnselectAll()
@@ -637,33 +698,129 @@ class FamilyElevationsWindow(forms.WPFWindow):
         self._update_category_selection_count()
         self._update_selection_count()
 
-    def _setup_scale_options(self):
-        for scale in ("1:10", "1:20", "1:50", "1:100"):
-            self.scaleComboBox.Items.Add(scale)
-        self.scaleComboBox.SelectedIndex = 2
+    def _collect_view_types(self):
+        for vft in FilteredElementCollector(doc).OfClass(ViewFamilyType).ToElements():
+            try:
+                item = ViewTypeItem(vft)
+                if item.ViewFamily == ViewFamily.Section:
+                    self._section_types.append(item)
+                elif item.ViewFamily == ViewFamily.FloorPlan:
+                    self._plan_types.append(item)
+            except Exception as ex:
+                logger.debug("View family type: {}".format(ex))
+        self._section_types.sort(key=lambda item: item.Name or "")
+        self._plan_types.sort(key=lambda item: item.Name or "")
 
-    def _setup_templates(self):
-        self.templateComboBox.Items.Add(TemplateItem(None))
+    def _collect_templates(self):
         templates = []
         for view in FilteredElementCollector(doc).OfClass(View).ToElements():
             try:
-                if view.IsTemplate and view.ViewType == DB.ViewType.Section:
-                    templates.append(view)
+                if not view.IsTemplate:
+                    continue
+                if view.ViewType not in (DB.ViewType.Section, DB.ViewType.FloorPlan):
+                    continue
+                templates.append(TemplateItem(view))
             except Exception:
                 pass
-        for template in sorted(templates, key=lambda view: view.Name):
-            self.templateComboBox.Items.Add(TemplateItem(template))
-        self.templateComboBox.SelectedIndex = 0
+        self._templates = sorted(templates, key=lambda item: item.Name or "")
 
-    def _setup_elevation_types(self):
-        for vft in FilteredElementCollector(doc).OfClass(ViewFamilyType).ToElements():
-            try:
-                if vft.ViewFamily == ViewFamily.Section:
-                    self.elevationTypeComboBox.Items.Add(SectionTypeItem(vft))
-            except Exception as ex:
-                logger.debug("View family type: {}".format(ex))
-        if self.elevationTypeComboBox.Items.Count:
-            self.elevationTypeComboBox.SelectedIndex = 0
+    def _setup_view_option_lists(self):
+        for kind in VIEW_KINDS:
+            self.viewKindComboBox.Items.Add(kind)
+        for scale in ("1:10", "1:20", "1:50", "1:100"):
+            self.viewScaleComboBox.Items.Add(scale)
+        for graphics in GRAPHICS_MODES:
+            self.viewGraphicsComboBox.Items.Add(graphics)
+        self.viewOptionsPanel.IsEnabled = False
+
+    def _types_for_kind(self, kind):
+        if kind == "Plan":
+            return self._plan_types
+        return self._section_types
+
+    def _template_view_type(self, kind):
+        if kind == "Plan":
+            return DB.ViewType.FloorPlan
+        return DB.ViewType.Section
+
+    def _make_recipe(self, kind, prefix, padding):
+        recipe = ViewRecipe(kind, prefix, padding, u"Door card")
+        recipe.Scale = u"1:50"
+        types = self._types_for_kind(kind)
+        recipe.ViewType = types[0] if types else None
+        recipe.Template = self._blank_template
+        return recipe
+
+    def _selected_view(self):
+        try:
+            return self.viewsDataGrid.SelectedItem
+        except Exception:
+            return None
+
+    def _fill_type_combo(self, recipe):
+        self.viewTypeLabel.Text = "Plan type" if recipe.Kind == "Plan" else "Section type"
+        self.viewTypeComboBox.Items.Clear()
+        for item in self._types_for_kind(recipe.Kind):
+            self.viewTypeComboBox.Items.Add(item)
+        match = None
+        for item in self.viewTypeComboBox.Items:
+            if recipe.ViewType is not None and item.Id == recipe.ViewType.Id:
+                match = item
+                break
+        if match is None and self.viewTypeComboBox.Items.Count:
+            match = self.viewTypeComboBox.Items[0]
+            recipe.ViewType = match
+        self.viewTypeComboBox.SelectedItem = match
+
+    def _fill_template_combo(self, recipe):
+        wanted = self._template_view_type(recipe.Kind)
+        self.viewTemplateComboBox.Items.Clear()
+        self.viewTemplateComboBox.Items.Add(self._blank_template)
+        for item in self._templates:
+            if item.ViewType == wanted:
+                self.viewTemplateComboBox.Items.Add(item)
+        match = self._blank_template
+        for item in self.viewTemplateComboBox.Items:
+            if recipe.TemplateId is not None and item.Id == recipe.TemplateId:
+                match = item
+                break
+        if match is self._blank_template and recipe.TemplateId is not None:
+            recipe.Template = self._blank_template
+        self.viewTemplateComboBox.SelectedItem = match
+
+    def _show_selected_view(self):
+        recipe = self._selected_view()
+        self._loading_view_options = True
+        try:
+            if recipe is None:
+                self.viewOptionsPanel.IsEnabled = False
+                self.viewOptionsTitle.Text = "Select a view"
+                return
+            self.viewOptionsPanel.IsEnabled = True
+            self.viewOptionsTitle.Text = recipe.Kind or u"View"
+            self.viewKindComboBox.SelectedItem = recipe.Kind
+            self.namePrefixTextBox.Text = recipe.NamePrefix or u""
+            self.paddingTextBox.Text = recipe.PaddingText or u""
+            if recipe.Scale in [self.viewScaleComboBox.Items[i] for i in range(self.viewScaleComboBox.Items.Count)]:
+                self.viewScaleComboBox.SelectedItem = recipe.Scale
+            else:
+                self.viewScaleComboBox.SelectedItem = u"1:50"
+                recipe.Scale = u"1:50"
+            self._fill_type_combo(recipe)
+            self._fill_template_combo(recipe)
+            self.viewGraphicsComboBox.SelectedItem = recipe.Graphics if recipe.Graphics in GRAPHICS_MODES else u"Door card"
+            self.viewIsolateCheckBox.IsChecked = bool(recipe.Isolate)
+        finally:
+            self._loading_view_options = False
+
+    def _align_recipe_to_kind(self, recipe):
+        types = self._types_for_kind(recipe.Kind)
+        type_ids = [item.Id for item in types]
+        if recipe.ViewType is None or recipe.ViewType.Id not in type_ids:
+            recipe.ViewType = types[0] if types else None
+        wanted = self._template_view_type(recipe.Kind)
+        if recipe.Template is not None and recipe.Template.ViewType not in (None, wanted):
+            recipe.Template = self._blank_template
 
     def _setup_placement(self):
         for name in PLACEMENTS:
@@ -691,54 +848,19 @@ class FamilyElevationsWindow(forms.WPFWindow):
             combo.SelectedIndex = 0
 
     def _setup_view_grid(self):
-        kind = DataGridComboBoxColumn()
-        kind.Header = "View"
-        kind.Width = DataGridLength(150)
-        kind.ItemsSource = list(VIEW_KINDS)
-        kind.SelectedItemBinding = Binding("Kind")
-
-        prefix = DataGridTextColumn()
-        prefix.Header = "Name prefix"
-        prefix.Width = DataGridLength(130)
-        prefix.Binding = Binding("NamePrefix")
-
-        padding = DataGridTextColumn()
-        padding.Header = "Padding (mm)"
-        padding.Width = DataGridLength(110)
-        padding.Binding = Binding("PaddingText")
-
-        graphics = DataGridComboBoxColumn()
-        graphics.Header = "Graphics"
-        graphics.Width = DataGridLength(120)
-        graphics.ItemsSource = list(GRAPHICS_MODES)
-        graphics.SelectedItemBinding = Binding("Graphics")
-
-        isolate = DataGridCheckBoxColumn()
-        isolate.Header = "Isolate"
-        isolate.Width = DataGridLength(70)
-        isolate_binding = Binding("Isolate")
-        isolate_binding.Mode = BindingMode.TwoWay
-        isolate_binding.UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged
-        isolate.Binding = isolate_binding
-        check_style = Style(CheckBox)
-        check_style.Setters.Add(Setter(CheckBox.HorizontalAlignmentProperty, HorizontalAlignment.Center))
-        check_style.Setters.Add(Setter(CheckBox.VerticalAlignmentProperty, VerticalAlignment.Center))
-        check_style.Setters.Add(Setter(CheckBox.IsHitTestVisibleProperty, True))
-        isolate.ElementStyle = check_style
-        isolate.EditingElementStyle = check_style
-
-        try:
-            style = self.FindResource("StandardComboBoxStyle")
-            kind.EditingElementStyle = style
-            graphics.EditingElementStyle = style
-        except Exception:
-            pass
-
-        self.viewsDataGrid.Columns.Add(kind)
-        self.viewsDataGrid.Columns.Add(prefix)
-        self.viewsDataGrid.Columns.Add(padding)
-        self.viewsDataGrid.Columns.Add(graphics)
-        self.viewsDataGrid.Columns.Add(isolate)
+        columns = (
+            ("View", "Kind", 130),
+            ("Prefix", "NamePrefix", 110),
+            ("Scale", "Scale", 70),
+            ("Template", "TemplateName", 140),
+        )
+        for header, path, width in columns:
+            column = DataGridTextColumn()
+            column.Header = header
+            column.Binding = Binding(path)
+            column.Width = DataGridLength(width)
+            column.IsReadOnly = True
+            self.viewsDataGrid.Columns.Add(column)
 
     def _setup_instance_columns(self):
         for name in FIXED_FIELDS:
@@ -850,11 +972,24 @@ class FamilyElevationsWindow(forms.WPFWindow):
         else:
             self.selectionCountText.Text = "{} of {} instances selected".format(selected, total)
 
-    def _get_scale_value(self):
-        text = self.scaleComboBox.SelectedItem
-        if text:
-            return int(unicode(text).split(":")[1])
-        return 50
+    def _read_recipes(self):
+        recipes = []
+        for recipe in self.view_recipes:
+            kind = recipe.Kind or u""
+            if kind not in VIEW_KINDS:
+                continue
+            graphics = recipe.Graphics if recipe.Graphics in GRAPHICS_MODES else u"Door card"
+            recipes.append({
+                "kind": kind,
+                "prefix": recipe.NamePrefix or u"",
+                "padding_mm": _parse_mm(recipe.PaddingText, 300.0),
+                "graphics": graphics,
+                "isolate": bool(recipe.Isolate),
+                "scale": recipe.scale_number(),
+                "view_type_id": recipe.ViewTypeId,
+                "template_id": recipe.TemplateId,
+            })
+        return recipes
 
     def _get_selected_instances(self):
         selected = []
@@ -876,22 +1011,6 @@ class FamilyElevationsWindow(forms.WPFWindow):
             except Exception:
                 pass
 
-    def _read_recipes(self):
-        recipes = []
-        for recipe in self.view_recipes:
-            kind = recipe.Kind or u""
-            if kind not in VIEW_KINDS:
-                continue
-            graphics = recipe.Graphics if recipe.Graphics in GRAPHICS_MODES else u"Door card"
-            recipes.append({
-                "kind": kind,
-                "prefix": recipe.NamePrefix or u"",
-                "padding_mm": _parse_mm(recipe.PaddingText, 300.0),
-                "graphics": graphics,
-                "isolate": bool(recipe.Isolate),
-            })
-        return recipes
-
     def _move_view(self, delta):
         index = self.viewsDataGrid.SelectedIndex
         target = index + delta
@@ -901,6 +1020,86 @@ class FamilyElevationsWindow(forms.WPFWindow):
         self.view_recipes.RemoveAt(index)
         self.view_recipes.Insert(target, item)
         self.viewsDataGrid.SelectedIndex = target
+
+    def viewsDataGrid_SelectionChanged(self, sender, args):
+        self._show_selected_view()
+
+    def viewKindComboBox_SelectionChanged(self, sender, args):
+        if self._loading_view_options:
+            return
+        recipe = self._selected_view()
+        kind = self.viewKindComboBox.SelectedItem
+        if recipe is None or kind not in VIEW_KINDS or kind == recipe.Kind:
+            return
+        recipe.Kind = kind
+        self._align_recipe_to_kind(recipe)
+        self._loading_view_options = True
+        try:
+            self.viewOptionsTitle.Text = kind
+            self._fill_type_combo(recipe)
+            self._fill_template_combo(recipe)
+        finally:
+            self._loading_view_options = False
+
+    def namePrefixTextBox_TextChanged(self, sender, args):
+        if self._loading_view_options:
+            return
+        recipe = self._selected_view()
+        if recipe is None:
+            return
+        recipe.NamePrefix = self.namePrefixTextBox.Text or u""
+
+    def paddingTextBox_TextChanged(self, sender, args):
+        if self._loading_view_options:
+            return
+        recipe = self._selected_view()
+        if recipe is None:
+            return
+        recipe.PaddingText = self.paddingTextBox.Text or u""
+
+    def viewScaleComboBox_SelectionChanged(self, sender, args):
+        if self._loading_view_options:
+            return
+        recipe = self._selected_view()
+        scale = self.viewScaleComboBox.SelectedItem
+        if recipe is None or not scale:
+            return
+        recipe.Scale = scale
+
+    def viewTypeComboBox_SelectionChanged(self, sender, args):
+        if self._loading_view_options:
+            return
+        recipe = self._selected_view()
+        picked = self.viewTypeComboBox.SelectedItem
+        if recipe is None or picked is None:
+            return
+        recipe.ViewType = picked
+
+    def viewTemplateComboBox_SelectionChanged(self, sender, args):
+        if self._loading_view_options:
+            return
+        recipe = self._selected_view()
+        picked = self.viewTemplateComboBox.SelectedItem
+        if recipe is None or picked is None:
+            return
+        recipe.Template = picked
+
+    def viewGraphicsComboBox_SelectionChanged(self, sender, args):
+        if self._loading_view_options:
+            return
+        recipe = self._selected_view()
+        picked = self.viewGraphicsComboBox.SelectedItem
+        if recipe is None or picked not in GRAPHICS_MODES:
+            return
+        recipe.Graphics = picked
+
+    def viewIsolateCheckBox_Changed(self, sender, args):
+        if self._loading_view_options:
+            return
+        recipe = self._selected_view()
+        if recipe is None:
+            return
+        recipe.Isolate = bool(self.viewIsolateCheckBox.IsChecked)
 
     # -------------------------------------------------------------------------
     # Events
@@ -968,11 +1167,11 @@ class FamilyElevationsWindow(forms.WPFWindow):
     def addViewButton_Click(self, sender, args):
         kinds = [recipe.Kind for recipe in self.view_recipes]
         if "Plan" not in kinds:
-            recipe = ViewRecipe("Plan", u"Plan - ", u"2000", u"Door card")
+            recipe = self._make_recipe("Plan", u"Plan - ", u"2000")
         elif "Elevation" not in kinds:
-            recipe = ViewRecipe("Elevation", u"Elev - ", u"300", u"Door card")
+            recipe = self._make_recipe("Elevation", u"Elev - ", u"300")
         else:
-            recipe = ViewRecipe("Elevation (back)", u"Elev back - ", u"300", u"Door card")
+            recipe = self._make_recipe("Elevation (back)", u"Elev back - ", u"300")
         self.view_recipes.Add(recipe)
         self.viewsDataGrid.SelectedItem = recipe
 
@@ -1057,19 +1256,14 @@ class FamilyElevationsWindow(forms.WPFWindow):
         if not recipes:
             forms.alert("Add at least one view.", title="Family Elevations")
             return
-        needs_section = any(recipe["kind"].startswith("Elevation") for recipe in recipes)
-        needs_plan = any(recipe["kind"] == "Plan" for recipe in recipes)
-        if needs_section and self.elevationTypeComboBox.SelectedItem is None:
-            forms.alert("No section type in the project.", title="Family Elevations")
-            return
-        if needs_plan and self._plan_type_id is None:
-            forms.alert("No floor plan type in the project.", title="Family Elevations")
+        missing = [recipe["kind"] for recipe in recipes if recipe["view_type_id"] is None]
+        if missing:
+            forms.alert(
+                "Choose a view type for: {}.".format(", ".join(missing)),
+                title="Family Elevations",
+            )
             return
 
-        scale = self._get_scale_value()
-        section_type_id = self.elevationTypeComboBox.SelectedItem.Id if needs_section else None
-        template_item = self.templateComboBox.SelectedItem
-        template_id = template_item.Id if template_item and template_item.Id else None
         placement = self.placementComboBox.SelectedItem or PLACEMENTS[0]
         sheet_prefix = self.sheetPrefixTextBox.Text or u"FE-"
         group_by = self.groupByComboBox.SelectedItem or u"Level"
@@ -1080,8 +1274,7 @@ class FamilyElevationsWindow(forms.WPFWindow):
             title = "Creating sheets ({} instances)".format(len(selected))
             with forms.ProgressBar(title=title) as progress:
                 self._create_sheets(
-                    selected, recipes, scale, section_type_id, template_id,
-                    placement, sheet_prefix, group_by, sort_by, progress,
+                    selected, recipes, placement, sheet_prefix, group_by, sort_by, progress,
                 )
             self._report_sheet_results()
             if self.created_sheets:
@@ -1097,8 +1290,7 @@ class FamilyElevationsWindow(forms.WPFWindow):
     # Creation
     # -------------------------------------------------------------------------
 
-    def _create_sheets(self, selected, recipes, scale, section_type_id, template_id,
-                       placement, sheet_prefix, group_by, sort_by, progress):
+    def _create_sheets(self, selected, recipes, placement, sheet_prefix, group_by, sort_by, progress):
         levels = list(FilteredElementCollector(doc).OfClass(DB.Level).ToElements())
         ordered = sorted(
             selected,
@@ -1121,8 +1313,7 @@ class FamilyElevationsWindow(forms.WPFWindow):
                 transaction.Start()
                 try:
                     sheet = self._build_one_sheet(
-                        row, recipes, scale, section_type_id, template_id,
-                        placement, sheet_prefix, taken, levels,
+                        row, recipes, placement, sheet_prefix, taken, levels,
                     )
                     transaction.Commit()
                     if sheet:
@@ -1150,15 +1341,12 @@ class FamilyElevationsWindow(forms.WPFWindow):
                 title="Family Elevations",
             )
 
-    def _build_one_sheet(self, row, recipes, scale, section_type_id, template_id,
-                         placement, sheet_prefix, taken, levels):
+    def _build_one_sheet(self, row, recipes, placement, sheet_prefix, taken, levels):
         instance = row.instance
         mark = row.value_of("Mark") or unicode(get_element_id_value(instance.Id))
         views = []
         for recipe in recipes:
-            view = self._create_one_view(
-                instance, recipe, scale, section_type_id, template_id, mark, levels,
-            )
+            view = self._create_one_view(instance, recipe, mark, levels)
             if view:
                 views.append(view)
         if not views:
@@ -1180,14 +1368,17 @@ class FamilyElevationsWindow(forms.WPFWindow):
             Viewport.Create(doc, sheet.Id, view.Id, XYZ(x_pos, y_pos, 0))
         return sheet
 
-    def _create_one_view(self, instance, recipe, scale, section_type_id, template_id, mark, levels):
+    def _create_one_view(self, instance, recipe, mark, levels):
         kind = recipe["kind"]
         padding = _mm_to_feet(recipe["padding_mm"])
+        view_type_id = recipe.get("view_type_id")
+        if view_type_id is None:
+            raise Exception("No view type for {}".format(kind))
         if kind == "Plan":
-            view = self._create_plan_view(instance, levels)
+            view = self._create_plan_view(instance, levels, view_type_id)
         elif kind.startswith("Elevation"):
             view = self._create_elevation_view(
-                instance, section_type_id, padding, back=(u"back" in kind.lower()),
+                instance, view_type_id, padding, back=(u"back" in kind.lower()),
             )
         else:
             return None
@@ -1196,13 +1387,14 @@ class FamilyElevationsWindow(forms.WPFWindow):
 
         _assign_view_name(view, _view_name(recipe["prefix"], mark))
         self._set_view_phase(view, instance)
-        if template_id and kind.startswith("Elevation"):
+        template_id = recipe.get("template_id")
+        if template_id:
             try:
                 view.ViewTemplateId = template_id
             except Exception:
                 pass
         try:
-            view.Scale = scale
+            view.Scale = recipe.get("scale") or 50
         except Exception:
             pass
         if recipe["graphics"] == "Door card":
@@ -1239,11 +1431,11 @@ class FamilyElevationsWindow(forms.WPFWindow):
         box.Transform = transform
         return ViewSection.CreateSection(doc, section_type_id, box)
 
-    def _create_plan_view(self, instance, levels):
+    def _create_plan_view(self, instance, levels, plan_type_id):
         level_id = _level_id_for(instance, levels)
-        if level_id is None or self._plan_type_id is None:
+        if level_id is None or plan_type_id is None:
             raise Exception("No plan level for this instance")
-        return DB.ViewPlan.Create(doc, self._plan_type_id, level_id)
+        return DB.ViewPlan.Create(doc, plan_type_id, level_id)
 
     def _crop_plan(self, view, instance, padding):
         bbox = instance.get_BoundingBox(None)

@@ -22,33 +22,12 @@
         <GroupBox Grid.Row="1" Header="Views" Margin="0,0,0,10" Padding="0,4,0,8" Style="{DynamicResource DefaultGroupBoxStyle}">
             <Grid Margin="10,4,10,6">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="250"/>
-                    <ColumnDefinition Width="12"/>
-                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="1.35*" MinWidth="320"/>
+                    <ColumnDefinition Width="16"/>
+                    <ColumnDefinition Width="*" MinWidth="260"/>
                 </Grid.ColumnDefinitions>
 
-                <StackPanel Grid.Column="0">
-                    <TextBlock Text="View scale" Style="{DynamicResource LabelTextBlockStyle}" Margin="0,0,0,3" FontSize="11"/>
-                    <ComboBox x:Name="scaleComboBox" Style="{DynamicResource StandardComboBoxStyle}" Height="28" Margin="0,0,0,8"/>
-
-                    <TextBlock Text="Section type" Style="{DynamicResource LabelTextBlockStyle}" Margin="0,0,0,3" FontSize="11"/>
-                    <ComboBox x:Name="elevationTypeComboBox" Style="{DynamicResource StandardComboBoxStyle}" Height="28" Margin="0,0,0,8">
-                        <ComboBox.ItemTemplate>
-                            <DataTemplate>
-                                <TextBlock Text="{Binding Name}" Foreground="{DynamicResource TextBrush}" Style="{DynamicResource DefaultTextBlockStyle}"/>
-                            </DataTemplate>
-                        </ComboBox.ItemTemplate>
-                    </ComboBox>
-
-                    <TextBlock Text="Elevation template" Style="{DynamicResource LabelTextBlockStyle}" Margin="0,0,0,3" FontSize="11"/>
-                    <ComboBox x:Name="templateComboBox" Style="{DynamicResource StandardComboBoxStyle}" Height="28" MaxDropDownHeight="250" Margin="0,0,0,8"/>
-
-                    <TextBlock TextWrapping="Wrap"
-                               Text="Door card keeps linked models (kanalisation) and hides 2D text. Isolate limits that view to the selected element. A template applies to elevations and may override graphics."
-                               Style="{DynamicResource SecondaryTextBlockStyle}" FontSize="11" FontStyle="Italic"/>
-                </StackPanel>
-
-                <Grid Grid.Column="2">
+                <Grid Grid.Column="0">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="Auto"/>
@@ -71,15 +50,16 @@
                     </StackPanel>
                     <Border Grid.Row="1" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="3">
                         <DataGrid x:Name="viewsDataGrid"
-                                  Height="132"
+                                  Height="248"
                                   Style="{DynamicResource DefaultDataGridStyle}"
                                   SelectionMode="Single"
+                                  SelectionChanged="viewsDataGrid_SelectionChanged"
                                   CanUserAddRows="False"
                                   CanUserDeleteRows="False"
                                   CanUserSortColumns="False"
                                   CanUserReorderColumns="False"
                                   AutoGenerateColumns="False"
-                                  IsReadOnly="False"
+                                  IsReadOnly="True"
                                   GridLinesVisibility="None"
                                   HeadersVisibility="Column"
                                   BorderThickness="0"
@@ -93,6 +73,70 @@
                                   HorizontalScrollBarVisibility="Auto"/>
                     </Border>
                 </Grid>
+
+                <Border Grid.Column="2" x:Name="viewOptionsPanel" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="3" Padding="12,8">
+                    <StackPanel>
+                        <TextBlock x:Name="viewOptionsTitle" Text="Select a view" Style="{DynamicResource LabelTextBlockStyle}" Margin="0,0,0,8"/>
+
+                        <TextBlock Text="View" Style="{DynamicResource LabelTextBlockStyle}" Margin="0,0,0,3" FontSize="11"/>
+                        <ComboBox x:Name="viewKindComboBox" Style="{DynamicResource StandardComboBoxStyle}" Height="28" Margin="0,0,0,8"
+                                  SelectionChanged="viewKindComboBox_SelectionChanged"/>
+
+                        <TextBlock Text="Name prefix" Style="{DynamicResource LabelTextBlockStyle}" Margin="0,0,0,3" FontSize="11"/>
+                        <TextBox x:Name="namePrefixTextBox" Style="{DynamicResource PlaceholderTextBoxStyle}" Height="28" Margin="0,0,0,8"
+                                 TextChanged="namePrefixTextBox_TextChanged"/>
+
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="10"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="Padding (mm)" Style="{DynamicResource LabelTextBlockStyle}" Margin="0,0,0,3" FontSize="11"/>
+                                <TextBox x:Name="paddingTextBox" Style="{DynamicResource PlaceholderTextBoxStyle}" Height="28"
+                                         TextChanged="paddingTextBox_TextChanged"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="Scale" Style="{DynamicResource LabelTextBlockStyle}" Margin="0,0,0,3" FontSize="11"/>
+                                <ComboBox x:Name="viewScaleComboBox" Style="{DynamicResource StandardComboBoxStyle}" Height="28"
+                                          SelectionChanged="viewScaleComboBox_SelectionChanged"/>
+                            </StackPanel>
+                        </Grid>
+
+                        <TextBlock x:Name="viewTypeLabel" Text="View type" Style="{DynamicResource LabelTextBlockStyle}" Margin="0,0,0,3" FontSize="11"/>
+                        <ComboBox x:Name="viewTypeComboBox" Style="{DynamicResource StandardComboBoxStyle}" Height="28" Margin="0,0,0,8"
+                                  SelectionChanged="viewTypeComboBox_SelectionChanged">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Name}" Foreground="{DynamicResource TextBrush}" Style="{DynamicResource DefaultTextBlockStyle}"/>
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+
+                        <TextBlock Text="View template" Style="{DynamicResource LabelTextBlockStyle}" Margin="0,0,0,3" FontSize="11"/>
+                        <ComboBox x:Name="viewTemplateComboBox" Style="{DynamicResource StandardComboBoxStyle}" Height="28" MaxDropDownHeight="250" Margin="0,0,0,8"
+                                  SelectionChanged="viewTemplateComboBox_SelectionChanged">
+                            <ComboBox.ItemTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding Name}" Foreground="{DynamicResource TextBrush}" Style="{DynamicResource DefaultTextBlockStyle}"/>
+                                </DataTemplate>
+                            </ComboBox.ItemTemplate>
+                        </ComboBox>
+
+                        <TextBlock Text="Graphics" Style="{DynamicResource LabelTextBlockStyle}" Margin="0,0,0,3" FontSize="11"/>
+                        <ComboBox x:Name="viewGraphicsComboBox" Style="{DynamicResource StandardComboBoxStyle}" Height="28" Margin="0,0,0,8"
+                                  SelectionChanged="viewGraphicsComboBox_SelectionChanged"/>
+
+                        <CheckBox x:Name="viewIsolateCheckBox" Content="Isolate element" Margin="0,0,0,8"
+                                  Style="{DynamicResource StandardCheckBoxStyle}"
+                                  Checked="viewIsolateCheckBox_Changed" Unchecked="viewIsolateCheckBox_Changed"/>
+
+                        <TextBlock TextWrapping="Wrap"
+                                   Text="Door card keeps linked models and hides 2D text. The template list matches this view: section templates for elevations, plan templates for plans."
+                                   Style="{DynamicResource SecondaryTextBlockStyle}" FontSize="11" FontStyle="Italic"/>
+                    </StackPanel>
+                </Border>
             </Grid>
         </GroupBox>
 
