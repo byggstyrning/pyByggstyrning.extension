@@ -17,7 +17,6 @@ VIEW_KINDS = (
 
 GRAPHICS_MODES = (
     "Door card",
-    "Instance only",
     "As placed",
 )
 

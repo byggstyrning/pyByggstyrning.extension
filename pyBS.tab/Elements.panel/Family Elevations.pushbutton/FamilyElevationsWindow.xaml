@@ -44,7 +44,7 @@
                     <ComboBox x:Name="templateComboBox" Style="{DynamicResource StandardComboBoxStyle}" Height="28" MaxDropDownHeight="250" Margin="0,0,0,8"/>
 
                     <TextBlock TextWrapping="Wrap"
-                               Text="Door card keeps linked models (kanalisation) and hides 2D text. Instance only isolates the family. A template applies to elevations and may override that."
+                               Text="Door card keeps linked models (kanalisation) and hides 2D text. Isolate limits that view to the selected element. A template applies to elevations and may override graphics."
                                Style="{DynamicResource SecondaryTextBlockStyle}" FontSize="11" FontStyle="Italic"/>
                 </StackPanel>
 

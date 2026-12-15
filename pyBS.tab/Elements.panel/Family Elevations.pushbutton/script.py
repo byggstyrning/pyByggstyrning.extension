@@ -20,13 +20,16 @@ clr.AddReference("PresentationFramework")
 from System.Collections.Generic import List
 from System.Collections.ObjectModel import ObservableCollection
 from System.ComponentModel import ListSortDirection
+from System.Windows import HorizontalAlignment, Setter, Style, VerticalAlignment
 from System.Windows.Controls import (
+    CheckBox,
+    DataGridCheckBoxColumn,
     DataGridComboBoxColumn,
     DataGridEditingUnit,
     DataGridLength,
     DataGridTextColumn,
 )
-from System.Windows.Data import Binding, IValueConverter
+from System.Windows.Data import Binding, BindingMode, IValueConverter, UpdateSourceTrigger
 
 from Autodesk.Revit.DB import (
     FilteredElementCollector, BuiltInParameter,
@@ -412,12 +415,13 @@ class CategoryFilterItem(forms.Reactive):
 class ViewRecipe(forms.Reactive):
     """One view to generate for every selected instance."""
 
-    def __init__(self, kind, prefix, padding, graphics):
+    def __init__(self, kind, prefix, padding, graphics, isolate=False):
         super(ViewRecipe, self).__init__()
         self._kind = kind
         self._prefix = prefix
         self._padding = padding
         self._graphics = graphics
+        self._isolate = bool(isolate)
 
     @property
     def Kind(self):
@@ -454,6 +458,15 @@ class ViewRecipe(forms.Reactive):
     def Graphics(self, value):
         self._graphics = value
         self.OnPropertyChanged("Graphics")
+
+    @property
+    def Isolate(self):
+        return self._isolate
+
+    @Isolate.setter
+    def Isolate(self, value):
+        self._isolate = bool(value)
+        self.OnPropertyChanged("Isolate")
 
 
 class FamilyInstanceData(forms.Reactive):
@@ -696,9 +709,23 @@ class FamilyElevationsWindow(forms.WPFWindow):
 
         graphics = DataGridComboBoxColumn()
         graphics.Header = "Graphics"
-        graphics.Width = DataGridLength(140)
+        graphics.Width = DataGridLength(120)
         graphics.ItemsSource = list(GRAPHICS_MODES)
         graphics.SelectedItemBinding = Binding("Graphics")
+
+        isolate = DataGridCheckBoxColumn()
+        isolate.Header = "Isolate"
+        isolate.Width = DataGridLength(70)
+        isolate_binding = Binding("Isolate")
+        isolate_binding.Mode = BindingMode.TwoWay
+        isolate_binding.UpdateSourceTrigger = UpdateSourceTrigger.PropertyChanged
+        isolate.Binding = isolate_binding
+        check_style = Style(CheckBox)
+        check_style.Setters.Add(Setter(CheckBox.HorizontalAlignmentProperty, HorizontalAlignment.Center))
+        check_style.Setters.Add(Setter(CheckBox.VerticalAlignmentProperty, VerticalAlignment.Center))
+        check_style.Setters.Add(Setter(CheckBox.IsHitTestVisibleProperty, True))
+        isolate.ElementStyle = check_style
+        isolate.EditingElementStyle = check_style
 
         try:
             style = self.FindResource("StandardComboBoxStyle")
@@ -711,6 +738,7 @@ class FamilyElevationsWindow(forms.WPFWindow):
         self.viewsDataGrid.Columns.Add(prefix)
         self.viewsDataGrid.Columns.Add(padding)
         self.viewsDataGrid.Columns.Add(graphics)
+        self.viewsDataGrid.Columns.Add(isolate)
 
     def _setup_instance_columns(self):
         for name in FIXED_FIELDS:
@@ -860,6 +888,7 @@ class FamilyElevationsWindow(forms.WPFWindow):
                 "prefix": recipe.NamePrefix or u"",
                 "padding_mm": _parse_mm(recipe.PaddingText, 300.0),
                 "graphics": graphics,
+                "isolate": bool(recipe.Isolate),
             })
         return recipes
 
@@ -1183,7 +1212,7 @@ class FamilyElevationsWindow(forms.WPFWindow):
         view.CropBoxActive = True
         view.CropBoxVisible = False
         _enable_annotation_crop(view)
-        if recipe["graphics"] == "Instance only":
+        if recipe.get("isolate"):
             _isolate_instance(view, instance)
         return view
 
