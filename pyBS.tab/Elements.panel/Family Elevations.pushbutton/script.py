@@ -49,34 +49,8 @@ tab_dir = op.dirname(panel_dir)
 extension_dir = op.dirname(tab_dir)
 lib_path = op.join(extension_dir, "lib")
 
-if lib_path in sys.path:
-    sys.path.remove(lib_path)
-sys.path.insert(0, lib_path)
-
-# pyRevit keeps lib modules loaded for the whole Revit session, so a new
-# function is missing until this module is read from disk again.
-_fe_file = op.join(lib_path, "revit", "family_elevations.py")
-_fe_cached = sys.modules.get("revit.family_elevations")
-_fe_cached_file = getattr(_fe_cached, "__file__", "") if _fe_cached is not None else ""
-_fe_same = (
-    _fe_cached is not None
-    and op.normcase(op.normpath(_fe_cached_file)) == op.normcase(op.normpath(_fe_file))
-)
-if _fe_same:
-    try:
-        _fe_reload = reload
-    except NameError:
-        from importlib import reload as _fe_reload
-    _fe_reload(_fe_cached)
-else:
-    try:
-        import imp
-        imp.load_source("revit.family_elevations", _fe_file)
-    except Exception:
-        from importlib.machinery import SourceFileLoader
-        sys.modules["revit.family_elevations"] = SourceFileLoader(
-            "revit.family_elevations", _fe_file
-        ).load_module()
+if lib_path not in sys.path:
+    sys.path.insert(0, lib_path)
 
 from revit.compat import get_element_id_value
 from revit.family_elevations import (
