@@ -71,6 +71,18 @@ def test_sheet_numbers_stay_unique():
     assert "FE-D1-2" in taken
 
 
+def test_plan_crop_grows_from_the_center_to_cover_the_swing():
+    from revit.family_elevations import extend_centered_crop
+    # Door 13572364: centered width, then the plan swing measured in sheet axes.
+    bounds = extend_centered_crop(
+        2.6411, 0.9843, (-1.624, -3.2808, 1.624, 0.3773), 0.9843,
+    )
+    assert bounds[0] == -2.6411
+    assert bounds[2] == 2.6411
+    assert bounds[1] < -4.2
+    assert bounds[3] > 1.3
+
+
 def test_plan_crop_and_section_box_expand_by_the_padding():
     assert plan_crop_xy(0, 0, 2, 1, 0.5) == (-0.5, -0.5, 2.5, 1.5)
     low, high = section_box_extents(2.0, 4.0, 0.5)

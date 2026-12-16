@@ -124,10 +124,6 @@
                             </ComboBox.ItemTemplate>
                         </ComboBox>
 
-                        <TextBlock Text="Graphics" Style="{DynamicResource LabelTextBlockStyle}" Margin="0,0,0,3" FontSize="11"/>
-                        <ComboBox x:Name="viewGraphicsComboBox" Style="{DynamicResource StandardComboBoxStyle}" Height="28" Margin="0,0,0,8"
-                                  SelectionChanged="viewGraphicsComboBox_SelectionChanged"/>
-
                         <CheckBox x:Name="viewIsolateCheckBox" Content="Isolate element" Margin="0,0,0,8"
                                   Style="{DynamicResource StandardCheckBoxStyle}"
                                   Checked="viewIsolateCheckBox_Changed" Unchecked="viewIsolateCheckBox_Changed"/>
@@ -136,10 +132,6 @@
                                   Style="{DynamicResource StandardCheckBoxStyle}"
                                   ToolTip="Turns the plan so the door lines up with the front elevation. The back elevation stays mirrored."
                                   Checked="viewRotateCheckBox_Changed" Unchecked="viewRotateCheckBox_Changed"/>
-
-                        <TextBlock TextWrapping="Wrap"
-                                   Text="Door card keeps linked models and hides 2D text. The template list matches this view: section templates for elevations, plan templates for plans."
-                                   Style="{DynamicResource SecondaryTextBlockStyle}" FontSize="11" FontStyle="Italic"/>
                     </StackPanel>
                 </Border>
             </Grid>

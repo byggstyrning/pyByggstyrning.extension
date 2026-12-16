@@ -32,8 +32,9 @@ from Autodesk.Revit.DB import (
     FilteredElementCollector, BuiltInParameter,
     ViewFamilyType, ViewFamily, View, ViewSheet, Viewport, ViewSection,
     XYZ, ElementId, Transform, BoundingBoxXYZ,
-    UnitUtils, Transaction, TransactionGroup,
+    UnitUtils, Transaction, SubTransaction,
     FamilyInstance, LocationPoint, LocationCurve,
+    ViewDuplicateOption,
 )
 
 import sys
@@ -48,19 +49,44 @@ tab_dir = op.dirname(panel_dir)
 extension_dir = op.dirname(tab_dir)
 lib_path = op.join(extension_dir, "lib")
 
-if lib_path not in sys.path:
-    sys.path.insert(0, lib_path)
+if lib_path in sys.path:
+    sys.path.remove(lib_path)
+sys.path.insert(0, lib_path)
+
+# pyRevit keeps lib modules loaded for the whole Revit session, so a new
+# function is missing until this module is read from disk again.
+_fe_file = op.join(lib_path, "revit", "family_elevations.py")
+_fe_cached = sys.modules.get("revit.family_elevations")
+_fe_cached_file = getattr(_fe_cached, "__file__", "") if _fe_cached is not None else ""
+_fe_same = (
+    _fe_cached is not None
+    and op.normcase(op.normpath(_fe_cached_file)) == op.normcase(op.normpath(_fe_file))
+)
+if _fe_same:
+    try:
+        _fe_reload = reload
+    except NameError:
+        from importlib import reload as _fe_reload
+    _fe_reload(_fe_cached)
+else:
+    try:
+        import imp
+        imp.load_source("revit.family_elevations", _fe_file)
+    except Exception:
+        from importlib.machinery import SourceFileLoader
+        sys.modules["revit.family_elevations"] = SourceFileLoader(
+            "revit.family_elevations", _fe_file
+        ).load_module()
 
 from revit.compat import get_element_id_value
 from revit.family_elevations import (
     FIXED_FIELDS,
-    GRAPHICS_MODES,
     PLACEMENTS,
     VIEW_KINDS,
     VIEW_OFFSET_FEET,
     arrange_viewports,
+    extend_centered_crop,
     field_choices,
-    is_door_plan_symbol,
     sanitize_sheet_number,
     section_box_extents,
     shift_onto_sheet,
@@ -319,42 +345,82 @@ def _door_width_and_center(instance, right):
     return center, width
 
 
-def _set_oriented_plan_crop(view, center, right, forward, half_width, half_depth):
-    """Rotate the plan crop so its width matches the elevation."""
+def _set_oriented_plan_crop(view, center, right, sheet_up, min_x, min_y, max_x, max_y):
+    """Rotate the plan about the door center, then apply the crop edges.
+
+    Revit often ignores a plan crop's transform and keeps the project
+    origin. The corners are then written in whatever coordinate system
+    the view actually stored, so the box still sits on the door.
+    """
     crop = view.CropBox
+    z_min = crop.Min.Z
+    z_max = crop.Max.Z
     transform = Transform.Identity
     transform.Origin = XYZ(center.X, center.Y, crop.Transform.Origin.Z)
     transform.BasisX = right
-    transform.BasisY = forward
+    transform.BasisY = sheet_up
     transform.BasisZ = XYZ(0, 0, 1)
     crop.Transform = transform
-    crop.Min = XYZ(-half_width, -half_depth, crop.Min.Z)
-    crop.Max = XYZ(half_width, half_depth, crop.Max.Z)
+    crop.Min = XYZ(min_x, min_y, z_min)
+    crop.Max = XYZ(max_x, max_y, z_max)
     view.CropBox = crop
+
+    applied = view.CropBox
+    kept = applied.Transform
+    inverse = kept.Inverse
+    local_x = []
+    local_y = []
+    for corner_x, corner_y in (
+        (min_x, min_y), (min_x, max_y), (max_x, min_y), (max_x, max_y),
+    ):
+        world = XYZ(
+            center.X + right.X * corner_x + sheet_up.X * corner_y,
+            center.Y + right.Y * corner_x + sheet_up.Y * corner_y,
+            kept.Origin.Z,
+        )
+        local = inverse.OfPoint(world)
+        local_x.append(local.X)
+        local_y.append(local.Y)
+    applied.Min = XYZ(min(local_x), min(local_y), applied.Min.Z)
+    applied.Max = XYZ(max(local_x), max(local_y), applied.Max.Z)
+    view.CropBox = applied
     view.CropBoxActive = True
     view.CropBoxVisible = False
 
 
-def _hide_door_plan_symbols(view):
-    """Hide the door's 2D plan graphics, such as the swing."""
+def _leaf_width(instance, fallback):
+    """Door leaf length, used to extend the plan toward the swing."""
+    elements = [instance]
     try:
-        doors = doc.Settings.Categories.get_Item(DB.BuiltInCategory.OST_Doors)
+        if instance.Symbol:
+            elements.append(instance.Symbol)
     except Exception:
-        return
-    if doors is None:
-        return
-    try:
-        subcategories = doors.SubCategories
-    except Exception:
-        return
-    for subcategory in subcategories:
-        try:
-            if not is_door_plan_symbol(subcategory.Name):
-                continue
-            if view.CanCategoryBeHidden(subcategory.Id):
-                view.SetCategoryHidden(subcategory.Id, True)
-        except Exception:
-            continue
+        pass
+    built_ins = []
+    for built_in_name in ("DOOR_WIDTH", "FAMILY_WIDTH_PARAM", "FURNITURE_WIDTH"):
+        built_in = getattr(DB.BuiltInParameter, built_in_name, None)
+        if built_in is not None:
+            built_ins.append(built_in)
+    for element in elements:
+        for built_in in built_ins:
+            try:
+                param = element.get_Parameter(built_in)
+            except Exception:
+                param = None
+            if param and param.HasValue and param.StorageType == DB.StorageType.Double:
+                value = param.AsDouble()
+                if value > 0.2:
+                    return value
+        for name in ("Width", "Bredd"):
+            try:
+                param = element.LookupParameter(name)
+            except Exception:
+                param = None
+            if param and param.HasValue and param.StorageType == DB.StorageType.Double:
+                value = param.AsDouble()
+                if value > 0.2:
+                    return value
+    return fallback
 
 
 def _set_plan_crop(view, min_x, min_y, max_x, max_y):
@@ -376,28 +442,6 @@ def _enable_annotation_crop(view):
             param.Set(1)
     except Exception:
         pass
-
-
-def _apply_door_card_graphics(view):
-    """Show linked model geometry and hide annotation text."""
-    try:
-        view.Discipline = DB.ViewDiscipline.Coordination
-    except Exception:
-        pass
-    try:
-        view.DetailLevel = DB.ViewDetailLevel.Fine
-    except Exception:
-        pass
-    try:
-        view.AreAnnotationCategoriesHidden = True
-    except Exception as ex:
-        logger.debug("Could not hide annotation categories: {}".format(ex))
-    try:
-        category = doc.Settings.Categories.get_Item(DB.BuiltInCategory.OST_RvtLinks)
-        if category and view.CanCategoryBeHidden(category.Id):
-            view.SetCategoryHidden(category.Id, False)
-    except Exception as ex:
-        logger.debug("Could not show Revit links: {}".format(ex))
 
 
 def _isolate_instance(view, instance):
@@ -470,12 +514,11 @@ class CategoryFilterItem(forms.Reactive):
 class ViewRecipe(forms.Reactive):
     """One view to generate for every selected instance."""
 
-    def __init__(self, kind, prefix, padding, graphics, isolate=False):
+    def __init__(self, kind, prefix, padding, isolate=False):
         super(ViewRecipe, self).__init__()
         self._kind = kind
         self._prefix = prefix
         self._padding = padding
-        self._graphics = graphics
         self._isolate = bool(isolate)
         self._rotate_plan = True
         self._scale = u"1:50"
@@ -508,15 +551,6 @@ class ViewRecipe(forms.Reactive):
     def PaddingText(self, value):
         self._padding = value
         self.OnPropertyChanged("PaddingText")
-
-    @property
-    def Graphics(self):
-        return self._graphics
-
-    @Graphics.setter
-    def Graphics(self, value):
-        self._graphics = value
-        self.OnPropertyChanged("Graphics")
 
     @property
     def Isolate(self):
@@ -808,8 +842,6 @@ class FamilyElevationsWindow(forms.WPFWindow):
             self.viewKindComboBox.Items.Add(kind)
         for scale in ("1:10", "1:20", "1:50", "1:100"):
             self.viewScaleComboBox.Items.Add(scale)
-        for graphics in GRAPHICS_MODES:
-            self.viewGraphicsComboBox.Items.Add(graphics)
         self.viewOptionsPanel.IsEnabled = False
 
     def _types_for_kind(self, kind):
@@ -823,7 +855,7 @@ class FamilyElevationsWindow(forms.WPFWindow):
         return DB.ViewType.Section
 
     def _make_recipe(self, kind, prefix, padding):
-        recipe = ViewRecipe(kind, prefix, padding, u"Door card")
+        recipe = ViewRecipe(kind, prefix, padding)
         recipe.Scale = u"1:50"
         types = self._types_for_kind(kind)
         recipe.ViewType = types[0] if types else None
@@ -887,7 +919,6 @@ class FamilyElevationsWindow(forms.WPFWindow):
                 recipe.Scale = u"1:50"
             self._fill_type_combo(recipe)
             self._fill_template_combo(recipe)
-            self.viewGraphicsComboBox.SelectedItem = recipe.Graphics if recipe.Graphics in GRAPHICS_MODES else u"Door card"
             self.viewIsolateCheckBox.IsChecked = bool(recipe.Isolate)
             is_plan = recipe.Kind == "Plan"
             self.viewRotateCheckBox.Visibility = Visibility.Visible if is_plan else Visibility.Collapsed
@@ -1060,12 +1091,10 @@ class FamilyElevationsWindow(forms.WPFWindow):
             kind = recipe.Kind or u""
             if kind not in VIEW_KINDS:
                 continue
-            graphics = recipe.Graphics if recipe.Graphics in GRAPHICS_MODES else u"Door card"
             recipes.append({
                 "kind": kind,
                 "prefix": recipe.NamePrefix or u"",
                 "padding_mm": _parse_mm(recipe.PaddingText, 300.0),
-                "graphics": graphics,
                 "isolate": bool(recipe.Isolate),
                 "rotate_plan": bool(recipe.RotatePlan),
                 "scale": recipe.scale_number(),
@@ -1167,15 +1196,6 @@ class FamilyElevationsWindow(forms.WPFWindow):
         if recipe is None or picked is None:
             return
         recipe.Template = picked
-
-    def viewGraphicsComboBox_SelectionChanged(self, sender, args):
-        if self._loading_view_options:
-            return
-        recipe = self._selected_view()
-        picked = self.viewGraphicsComboBox.SelectedItem
-        if recipe is None or picked not in GRAPHICS_MODES:
-            return
-        recipe.Graphics = picked
 
     def viewIsolateCheckBox_Changed(self, sender, args):
         if self._loading_view_options:
@@ -1396,27 +1416,36 @@ class FamilyElevationsWindow(forms.WPFWindow):
         self._failures = []
         total = len(ordered)
 
-        with TransactionGroup(doc, "Create family elevation sheets") as group:
-            group.Start()
+        self._plan_seeds = {}
+        transaction = Transaction(doc, "Create family elevation sheets")
+        transaction.Start()
+        try:
             for index, row in enumerate(ordered):
                 if progress:
                     progress.update_progress(index + 1, total)
-                transaction = Transaction(doc, "Family elevation sheet")
-                transaction.Start()
+                sub = SubTransaction(doc)
+                sub.Start()
                 try:
                     sheet = self._build_one_sheet(
                         row, recipes, placement, sheet_prefix, taken, levels,
                     )
-                    transaction.Commit()
+                    sub.Commit()
                     if sheet:
                         self.created_sheets.append(sheet)
                 except Exception as ex:
-                    if transaction.HasStarted() and not transaction.HasEnded():
-                        transaction.RollBack()
+                    if sub.HasStarted() and not sub.HasEnded():
+                        sub.RollBack()
                     mark = row.value_of("Mark") or unicode(get_element_id_value(row.instance_id))
                     logger.warning("Sheet for {} failed: {}".format(mark, ex))
                     self._failures.append(u"{}: {}".format(mark, ex))
-            group.Assimilate()
+            if self.created_sheets:
+                transaction.Commit()
+            elif transaction.HasStarted() and not transaction.HasEnded():
+                transaction.RollBack()
+        except Exception:
+            if transaction.HasStarted() and not transaction.HasEnded():
+                transaction.RollBack()
+            raise
 
     def _report_sheet_results(self):
         failed = self._failures
@@ -1489,11 +1518,8 @@ class FamilyElevationsWindow(forms.WPFWindow):
             view.Scale = recipe.get("scale") or 50
         except Exception:
             pass
-        if recipe["graphics"] == "Door card":
-            _apply_door_card_graphics(view)
         if kind == "Plan":
             self._crop_plan(view, instance, padding, recipe.get("rotate_plan", True))
-            _hide_door_plan_symbols(view)
         view.CropBoxActive = True
         view.CropBoxVisible = False
         _enable_annotation_crop(view)
@@ -1535,7 +1561,19 @@ class FamilyElevationsWindow(forms.WPFWindow):
         level_id = _level_id_for(instance, levels)
         if level_id is None or plan_type_id is None:
             raise Exception("No plan level for this instance")
-        return DB.ViewPlan.Create(doc, plan_type_id, level_id)
+        # The first plan on a level pays to shrink the level-sized crop.
+        # Later plans are duplicates of that view, so moving the crop is cheap.
+        key = (get_element_id_value(level_id), get_element_id_value(plan_type_id))
+        seeds = getattr(self, "_plan_seeds", None)
+        if seeds is None:
+            seeds = {}
+            self._plan_seeds = seeds
+        seed = seeds.get(key)
+        if seed is None or not seed.IsValidObject:
+            view = DB.ViewPlan.Create(doc, plan_type_id, level_id)
+            seeds[key] = view
+            return view
+        return doc.GetElement(seed.Duplicate(ViewDuplicateOption.Duplicate))
 
     def _crop_plan(self, view, instance, padding, rotate):
         facing = _horizontal_facing(instance, back=False)
@@ -1545,11 +1583,19 @@ class FamilyElevationsWindow(forms.WPFWindow):
             right = XYZ(1, 0, 0)
         else:
             right = right.Normalize()
+        # Sheet up points toward the front elevation, so the swing hangs below the wall.
+        sheet_up = facing.Negate()
         center, width = _door_width_and_center(instance, right)
         half_width = width / 2.0 + padding
         half_depth = padding if padding > 0.5 else 0.5
+        leaf = _leaf_width(instance, width)
         if rotate:
-            _set_oriented_plan_crop(view, center, right, facing, half_width, half_depth)
+            # One crop write. The swing is about one leaf long, on the facing side.
+            bounds = (-width / 2.0, -leaf, width / 2.0, half_depth)
+            min_x, min_y, max_x, max_y = extend_centered_crop(
+                half_width, half_depth, bounds, padding,
+            )
+            _set_oriented_plan_crop(view, center, right, sheet_up, min_x, min_y, max_x, max_y)
             return
         _set_plan_crop(
             view,

@@ -15,11 +15,6 @@ VIEW_KINDS = (
     "Plan",
 )
 
-GRAPHICS_MODES = (
-    "Door card",
-    "As placed",
-)
-
 PLACEMENT_VERTICAL = "Vertical stack"
 PLACEMENT_HORIZONTAL = "Horizontal stack"
 PLACEMENT_GRID = "Grid, 2 across"
@@ -81,6 +76,29 @@ def plan_crop_xy(min_x, min_y, max_x, max_y, margin):
         min_y - margin,
         max_x + margin,
         max_y + margin,
+    )
+
+
+def extend_centered_crop(half_width, half_depth, geometry_bounds, padding):
+    """Start with a crop centered on the origin, then grow it to cover geometry.
+
+    geometry_bounds is (min_x, min_y, max_x, max_y) in the same axes, or None.
+    The origin stays the door center. Only the edges move outward, by padding
+    past the geometry. Returns (min_x, min_y, max_x, max_y).
+    """
+    min_x = -abs(half_width)
+    max_x = abs(half_width)
+    min_y = -abs(half_depth)
+    max_y = abs(half_depth)
+    if not geometry_bounds:
+        return (min_x, min_y, max_x, max_y)
+    geom_min_x, geom_min_y, geom_max_x, geom_max_y = geometry_bounds
+    pad = abs(padding)
+    return (
+        min(min_x, geom_min_x - pad),
+        min(min_y, geom_min_y - pad),
+        max(max_x, geom_max_x + pad),
+        max(max_y, geom_max_y + pad),
     )
 
 
